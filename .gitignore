@@ -1,0 +1,6 @@
+node_modules/
+*.bak
+_*.png
+_scratch*
+Thumbs.db
+.DS_Store
