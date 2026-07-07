@@ -6,7 +6,7 @@
 
 ## 遊ぶ
 
-- 公開URL: （準備中）
+- 公開URL: **https://milkyroad684.github.io/meguri/**
 - ローカル: `index.html` をブラウザで開くだけ（インストール不要）
 
 ## ルール
