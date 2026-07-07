@@ -12,6 +12,7 @@
   var animationId = 0;
   var colors = {};
   var inkEls = null;
+  var sessionState = {};
 
   var state = {
     screen: 'select',
@@ -79,6 +80,50 @@
     };
   }
 
+  function isPlainObject(value) {
+    return !!value && Object.prototype.toString.call(value) === '[object Object]';
+  }
+
+  function normalizeSave(parsed) {
+    var normalized = { cleared: {}, lastLevel: null };
+    var cleared;
+    var id;
+    var entry;
+
+    if (!isPlainObject(parsed)) {
+      return normalized;
+    }
+
+    if (typeof parsed.lastLevel === 'string') {
+      normalized.lastLevel = parsed.lastLevel;
+    }
+
+    cleared = isPlainObject(parsed.cleared) ? parsed.cleared : {};
+    for (id in cleared) {
+      if (Object.prototype.hasOwnProperty.call(cleared, id)) {
+        entry = cleared[id];
+        if (isPlainObject(entry) && typeof entry.bestInk === 'number' && isFinite(entry.bestInk)) {
+          normalized.cleared[id] = { bestInk: entry.bestInk };
+        }
+      }
+    }
+
+    return normalized;
+  }
+
+  function ensureSaveCleared() {
+    if (!isPlainObject(state.save)) {
+      state.save = { cleared: {}, lastLevel: null };
+      return;
+    }
+    if (!isPlainObject(state.save.cleared)) {
+      state.save.cleared = {};
+    }
+    if (typeof state.save.lastLevel !== 'string') {
+      state.save.lastLevel = null;
+    }
+  }
+
   function loadSave() {
     var raw;
     var parsed;
@@ -86,9 +131,7 @@
     try {
       raw = window.localStorage.getItem(SAVE_KEY);
       parsed = raw ? JSON.parse(raw) : null;
-      if (parsed && parsed.cleared) {
-        state.save = parsed;
-      }
+      state.save = normalizeSave(parsed);
     } catch (err) {
       state.save = { cleared: {}, lastLevel: null };
     }
@@ -96,6 +139,7 @@
 
   function storeSave() {
     try {
+      ensureSaveCleared();
       window.localStorage.setItem(SAVE_KEY, JSON.stringify(state.save));
     } catch (err) {
       return false;
@@ -133,24 +177,69 @@
     return list;
   }
 
+  function resetLevelSession(level) {
+    var session = {
+      assignments: blankAssignments(level),
+      trials: level.trials || 3
+    };
+
+    sessionState[level.id] = session;
+    return session;
+  }
+
+  function getLevelSession(level) {
+    var session = sessionState[level.id];
+
+    if (!session ||
+        !Array.isArray(session.assignments) ||
+        session.assignments.length !== level.armSlots ||
+        typeof session.trials !== 'number' ||
+        session.trials <= 0) {
+      // trials 0 のまま退出した場合も、再入場時に分解リセット（うで返却＋3回回復）を適用する
+      return resetLevelSession(level);
+    }
+
+    return session;
+  }
+
+  function syncLevelSession(level) {
+    if (!level) {
+      return;
+    }
+    sessionState[level.id] = {
+      assignments: state.assignments,
+      trials: state.trials
+    };
+  }
+
   function openLevel(index) {
     var level = Levels[index];
+    var session = getLevelSession(level);
     window.clearTimeout(state.resetTimer);
     state.screen = 'play';
     state.levelIndex = index;
-    state.assignments = blankAssignments(level);
-    state.trials = level.trials || 3;
+    state.assignments = session.assignments;
+    state.trials = session.trials;
     state.picker = null;
     state.hintOpen = false;
     state.message = '';
     state.messageKind = '';
     state.run = null;
+    ensureSaveCleared();
     state.save.lastLevel = level.id;
     storeSave();
     render();
   }
 
   function backToLevels() {
+    if (state.screen === 'play' &&
+        state.trials <= 0 &&
+        state.run &&
+        state.run.done &&
+        state.run.result &&
+        !state.run.result.cleared) {
+      resetLevelSession(currentLevel());
+    }
     window.clearTimeout(state.resetTimer);
     state.screen = 'select';
     state.run = null;
@@ -352,6 +441,7 @@
     level = currentLevel();
     result = Engine.simulate(machine, level);
     state.trials -= 1;
+    syncLevelSession(level);
     tEnd = result.trace.length ? result.trace[result.trace.length - 1].t : 0;
 
     state.run = {
@@ -382,13 +472,15 @@
     run.done = true;
 
     if (run.result.cleared) {
-      entry = state.save.cleared[level.id] || {};
-      if (typeof entry.bestInk !== 'number' || run.result.inkUsed < entry.bestInk) {
+      ensureSaveCleared();
+      entry = isPlainObject(state.save.cleared[level.id]) ? state.save.cleared[level.id] : {};
+      if (typeof entry.bestInk !== 'number' || !isFinite(entry.bestInk) || run.result.inkUsed < entry.bestInk) {
         entry.bestInk = run.result.inkUsed;
       }
       state.save.cleared[level.id] = entry;
       state.save.lastLevel = level.id;
       storeSave();
+      delete sessionState[level.id];
       state.message = 'クリア！ つかったインク ' + fmt(run.result.inkUsed);
       if (level.id === 'L13') {
         state.message += '　' + SPECIAL_L13;
@@ -405,14 +497,19 @@
   }
 
   function scheduleTrialReset() {
+    var level;
+    var session;
+
     window.clearTimeout(state.resetTimer);
     state.message = state.message + '　ためしまわしが なくなった。うでが ほどけた。';
     state.resetTimer = window.setTimeout(function () {
       if (state.screen !== 'play' || (state.run && state.run.result && state.run.result.cleared)) {
         return;
       }
-      state.assignments = blankAssignments(currentLevel());
-      state.trials = currentLevel().trials || 3;
+      level = currentLevel();
+      session = resetLevelSession(level);
+      state.assignments = session.assignments;
+      state.trials = session.trials;
       state.run = null;
       state.message = 'うでを組みなおそう';
       state.messageKind = '';
@@ -1128,11 +1225,18 @@
   function drawStars(level, tx, t) {
     var hit = hitMapAt(t);
     var i;
+    var star;
     var p;
+    var center;
+    var targetRadius;
 
     for (i = 0; i < level.stars.length; i += 1) {
-      p = Engine.starPosition(level.stars[i], t);
-      drawStarBadge(toScreen(p, tx), i + 1, !!hit[i + 1]);
+      star = level.stars[i];
+      p = Engine.starPosition(star, t);
+      center = toScreen(p, tx);
+      targetRadius = Math.max(0, (star.r || 0) * tx.scale);
+      drawStarBadge(center, i + 1, !!hit[i + 1]);
+      drawStarTarget(center, targetRadius, !!hit[i + 1]);
     }
   }
 
@@ -1153,6 +1257,39 @@
     return hit;
   }
 
+  function drawStarTarget(center, radius, hit) {
+    var dpr = canvasPixelRatio();
+    var cssRadius = dpr > 0 ? radius / dpr : radius;
+    var cross = 5 * dpr;
+    var dot = Math.max(1.2 * dpr, canvas.width / 900);
+
+    ctx.save();
+    ctx.strokeStyle = hit ? colors.starHit : colors.accent;
+    ctx.fillStyle = hit ? colors.starHit : colors.accent;
+    ctx.globalAlpha = hit ? 0.95 : 0.66;
+    ctx.lineWidth = Math.max(1 * dpr, canvas.width / 850);
+    ctx.beginPath();
+    ctx.arc(center.x, center.y, Math.max(0.01, radius), 0, TAU);
+    ctx.stroke();
+
+    if (cssRadius < 5) {
+      ctx.globalAlpha = hit ? 1 : 0.82;
+      ctx.beginPath();
+      ctx.arc(center.x, center.y, dot, 0, TAU);
+      ctx.fill();
+      ctx.lineWidth = Math.max(0.75 * dpr, canvas.width / 1100);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(center.x - cross, center.y);
+      ctx.lineTo(center.x + cross, center.y);
+      ctx.moveTo(center.x, center.y - cross);
+      ctx.lineTo(center.x, center.y + cross);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
   function drawStarBadge(center, number, hit) {
     var dpr = canvasPixelRatio();
     var r = 7 * dpr;
@@ -1165,20 +1302,23 @@
       ctx.shadowBlur = r * 2.2;
       ctx.shadowColor = colors.starHit;
     }
+    ctx.globalAlpha = hit ? 1 : 0.58;
     ctx.fillStyle = hit ? colors.starHit : colors.star;
-    ctx.strokeStyle = colors.fg;
-    ctx.lineWidth = Math.max(1, dpr);
+    ctx.strokeStyle = hit ? colors.starHit : colors.muted;
+    ctx.lineWidth = Math.max(0.75 * dpr, canvas.width / 900);
     starPath(center.x, center.y, r, r * 0.48);
     ctx.fill();
     ctx.stroke();
     ctx.shadowBlur = 0;
 
     ctx.beginPath();
+    ctx.globalAlpha = 0.92;
     ctx.fillStyle = colors.panel;
     ctx.strokeStyle = hit ? colors.starHit : colors.star;
     ctx.arc(badgeX, badgeY, badgeR, 0, TAU);
     ctx.fill();
     ctx.stroke();
+    ctx.globalAlpha = 1;
     ctx.fillStyle = colors.fg;
     ctx.font = Math.max(10 * dpr, badgeR * 1.15) + 'px system-ui, sans-serif';
     ctx.textAlign = 'center';

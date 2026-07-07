@@ -169,22 +169,10 @@ function validateSchema(level, seenIds) {
   return errors;
 }
 
-function isHeavyLevel(level) {
-  return level.id === 'L13' || level.id === 'L14' || level.id === 'L15';
-}
-
 function enumerateSolutions(level) {
   var solutions = [];
   var total = Engine.enumerateMachines(level, function (machine) {
-    var coarse;
     var result;
-
-    if (isHeavyLevel(level)) {
-      coarse = Engine.simulate(machine, level, { steps: 1024 });
-      if (!coarse.cleared) {
-        return;
-      }
-    }
 
     result = Engine.simulate(machine, level);
     if (result.cleared) {
@@ -326,6 +314,8 @@ function main() {
   var selected = [];
   var seenIds = {};
   var allOk = true;
+  var startedAt = Date.now();
+  var elapsed;
   var i;
   var level;
   var report;
@@ -369,6 +359,9 @@ function main() {
       allOk = false;
     }
   }
+
+  elapsed = (Date.now() - startedAt) / 1000;
+  console.log('実行時間: ' + elapsed.toFixed(3) + '秒');
 
   if (allOk) {
     console.log('全体: OK (' + selected.length + 'レベル)');
